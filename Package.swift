@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "TypeTunes",
+    name: "JadooKeyboard",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "TypeTunes",
-            path: "Sources/TypeTunes"
+            name: "JadooKeyboard",
+            path: "Sources/JadooKeyboard"
         )
     ]
 )

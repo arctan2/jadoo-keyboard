@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds TypeTunes.app in ./build
+# Builds JadooKeyboard.app in ./build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,13 +11,13 @@ fi
 # Universal binary (Apple Silicon + Intel) without needing full Xcode
 SWIFT_ARGS=(-c release --arch arm64 --arch x86_64)
 swift build "${SWIFT_ARGS[@]}"
-BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/TypeTunes"
+BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/JadooKeyboard"
 mkdir -p build
 
-APP=build/TypeTunes.app
-rm -rf "$APP" build/TypeTunes.zip
+APP=build/JadooKeyboard.app
+rm -rf "$APP" build/JadooKeyboard.zip
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/TypeTunes"
+cp "$BIN" "$APP/Contents/MacOS/JadooKeyboard"
 cp Resources/track.mp3 "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -25,10 +25,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>TypeTunes</string>
-    <key>CFBundleDisplayName</key><string>TypeTunes</string>
-    <key>CFBundleIdentifier</key><string>local.type-tunes</string>
-    <key>CFBundleExecutable</key><string>TypeTunes</string>
+    <key>CFBundleName</key><string>JadooKeyboard</string>
+    <key>CFBundleDisplayName</key><string>JadooKeyboard</string>
+    <key>CFBundleIdentifier</key><string>local.jadoo-keyboard</string>
+    <key>CFBundleExecutable</key><string>JadooKeyboard</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -43,5 +43,5 @@ codesign --force --sign - "$APP"
 echo "Built $APP"
 
 # Zip for distribution (ditto keeps the bundle structure + signature intact)
-ditto -c -k --keepParent "$APP" build/TypeTunes.zip
-echo "Zipped build/TypeTunes.zip"
+ditto -c -k --keepParent "$APP" build/JadooKeyboard.zip
+echo "Zipped build/JadooKeyboard.zip"

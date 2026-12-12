@@ -6,12 +6,12 @@ import ServiceManagement
 
 // MARK: - Settings
 
-/// Volume the system output is forced to while the track plays (0.0–1.0).
+/// Volume the system output is forced to while notes play (0.0–1.0).
 let forcedVolume: Float = 0.50
-/// How long after the last keystroke the music keeps going before pausing.
+/// How long after the last note finishes before the user's volume is put back.
 let idleGap: Double = Double(ProcessInfo.processInfo.environment["TT_IDLE_GAP"] ?? "") ?? 0.5
 /// How often we check the keyboard (seconds).
-let pollInterval: TimeInterval = 0.05
+let pollInterval: TimeInterval = 0.02
 
 // MARK: - Track loading
 
@@ -31,7 +31,7 @@ func trackURL() -> URL? {
 
 /// Reads/writes the default output device's main volume and mute state.
 /// AVAudioPlayer volume is relative to the system volume, so to get a fixed
-/// 70% regardless of what the user set, we drive the system volume itself.
+/// 50% regardless of what the user set, we drive the system volume itself.
 enum SystemVolume {
     private static func outputDevice() -> AudioDeviceID? {
         var id = AudioDeviceID(0)
@@ -86,26 +86,72 @@ enum SystemVolume {
 
 // MARK: - Typing DJ
 
-/// Plays the track while keys are being pressed, pauses when typing stops.
-/// Uses the HID idle counter, which needs no Accessibility / Input Monitoring
-/// permission — no prompts, nothing to approve.
+/// The clip's notes as (start, end) seconds. Each key press plays the next one.
+/// Boundaries found from the pitch changes in Jadoo_cleaned.mp3; the last note
+/// runs to the end of the file.
+let notes: [(start: TimeInterval, end: TimeInterval)] = [
+    (0.00, 0.43),
+    (0.46, 0.79),
+    (0.79, 1.18),
+    (1.18, .infinity),
+]
+
+let debug = ProcessInfo.processInfo.environment["TT_DEBUG"] == "1"
+
+/// Plays the next note of the clip on every key press, cycling through them.
+/// Reads the system's key-down counter, which needs no Accessibility /
+/// Input Monitoring permission — no prompts, nothing to approve.
 final class TypingDJ {
-    private let player: AVAudioPlayer
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private let noteBuffers: [AVAudioPCMBuffer]
     private var timer: Timer?
     private(set) var enabled = true
-    private var lastSinceDown: Double?
-    private var lastSinceUp: Double?
-    private var lastKeyAt: TimeInterval = -.infinity
+    private var lastKeyCount: UInt32?
+    private var nextNote = 0
+    /// When the note that's playing finishes.
+    private var noteEndsAt: TimeInterval = -.infinity
 
-    /// The user's own volume/mute, saved when music starts and put back when it stops.
+    /// True from a key press until its note is done and idleGap has passed.
+    private var sessionActive = false
+    /// The user's own volume/mute, saved when a session starts and put back when it ends.
     private var savedVolume: Float?
     private var savedMute: Bool?
 
     init(url: URL) throws {
-        player = try AVAudioPlayer(contentsOf: url)
-        player.numberOfLoops = -1   // loop forever; pause/resume keeps the position
-        player.volume = 1.0
-        player.prepareToPlay()
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        guard let whole = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw NSError(domain: "JadooKeyboard", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't allocate audio buffer"])
+        }
+        try file.read(into: whole)
+        noteBuffers = notes.compactMap { TypingDJ.slice(whole, from: $0.start, to: $0.end) }
+
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        try engine.start()
+    }
+
+    /// Copies [from, to) seconds of `buf` into its own buffer, with a short fade
+    /// in/out so cutting between notes doesn't click.
+    private static func slice(_ buf: AVAudioPCMBuffer, from: TimeInterval, to: TimeInterval) -> AVAudioPCMBuffer? {
+        let rate = buf.format.sampleRate
+        let first = min(Int(from * rate), Int(buf.frameLength))
+        let last = to.isFinite ? min(Int(to * rate), Int(buf.frameLength)) : Int(buf.frameLength)
+        let count = last - first
+        guard count > 0, let out = AVAudioPCMBuffer(pcmFormat: buf.format, frameCapacity: AVAudioFrameCount(count)),
+              let src = buf.floatChannelData, let dst = out.floatChannelData else { return nil }
+        out.frameLength = AVAudioFrameCount(count)
+        let fade = min(Int(0.005 * rate), count / 2)
+        for ch in 0..<Int(buf.format.channelCount) {
+            for i in 0..<count {
+                var g: Float = 1
+                if i < fade { g = Float(i) / Float(fade) }
+                else if i >= count - fade { g = Float(count - 1 - i) / Float(fade) }
+                dst[ch][i] = src[ch][first + i] * g
+            }
+        }
+        return out
     }
 
     func start() {
@@ -119,44 +165,60 @@ final class TypingDJ {
     }
 
     private func tick() {
-        // The HID idle counter can lag ~0.5s on recent macOS, so `sinceKey < idleGap`
-        // alone never fires. A key press shows up as the counter dropping, so
-        // timestamp that moment ourselves and measure the idle gap from there.
         let now = ProcessInfo.processInfo.systemUptime
-        // Both press and release count, each keeping the music going for idleGap.
-        let sinceDown = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
-        let sinceUp = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyUp)
-        if let prev = lastSinceDown, sinceDown < prev { lastKeyAt = now }
-        if let prev = lastSinceUp, sinceUp < prev { lastKeyAt = now }
-        lastSinceDown = sinceDown
-        lastSinceUp = sinceUp
-        let typing = enabled && now - lastKeyAt < idleGap
+        let count = CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown)
+        let presses = lastKeyCount.map { count &- $0 } ?? 0
+        lastKeyCount = count
 
-        if typing {
-            if !player.isPlaying { startMusic() }
-            enforceVolume()
-        } else if player.isPlaying {
-            stopMusic()
+        if presses > 0 && enabled {
+            if debug { print(String(format: "%.3f", now), "presses:", presses, "-> note", nextNote + 1) }
+            playNextNote(now: now)
+        }
+
+        if sessionActive {
+            if now >= noteEndsAt + idleGap {
+                endSession()
+            } else {
+                enforceVolume()
+            }
         }
     }
 
-    private func startMusic() {
-        savedVolume = SystemVolume.volume
-        savedMute = SystemVolume.muted
+    private func playNextNote(now: TimeInterval) {
+        guard !noteBuffers.isEmpty else { return }
+        if !sessionActive {
+            sessionActive = true
+            savedVolume = SystemVolume.volume
+            savedMute = SystemVolume.muted
+        }
         enforceVolume()
-        player.play()
+
+        let buf = noteBuffers[nextNote]
+        nextNote = (nextNote + 1) % noteBuffers.count
+
+        if !engine.isRunning { try? engine.start() }
+        node.stop()   // cut off the previous note
+        node.scheduleBuffer(buf, at: nil, options: [])
+        node.play()
+        noteEndsAt = now + Double(buf.frameLength) / buf.format.sampleRate
     }
 
-    /// Runs every tick while playing, so turning it down or muting mid-song doesn't stick.
+    /// Runs every tick during a session, so turning it down or muting mid-typing doesn't stick.
     private func enforceVolume() {
         if SystemVolume.muted == true { SystemVolume.muted = false }
         if let v = SystemVolume.volume, abs(v - forcedVolume) > 0.01 { SystemVolume.volume = forcedVolume }
     }
 
-    func stopMusic() {
-        guard player.isPlaying else { return }
-        player.pause()
+    /// Typing stopped: put the user's volume back.
+    private func endSession() {
+        sessionActive = false
         restoreVolume()
+    }
+
+    func stopMusic() {
+        node.stop()
+        noteEndsAt = -.infinity
+        if sessionActive { endSession() }
     }
 
     func restoreVolume() {
@@ -200,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dj?.stopMusic()
     }
 
-    /// `pkill TypeTunes` sends SIGTERM, which skips applicationWillTerminate —
+    /// `pkill JadooKeyboard` sends SIGTERM, which skips applicationWillTerminate —
     /// catch it so the victim's original volume is put back on the way out.
     private func handleTerminationSignals() {
         for sig in [SIGTERM, SIGINT, SIGHUP] {
