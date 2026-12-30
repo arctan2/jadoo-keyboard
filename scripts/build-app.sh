@@ -18,7 +18,7 @@ APP=build/JadooKeyboard.app
 rm -rf "$APP" build/JadooKeyboard.zip
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/JadooKeyboard"
-cp Resources/track.mp3 "$APP/Contents/Resources/"
+cp Resources/track.mp3 Resources/jadoo.png "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

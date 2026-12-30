@@ -10,6 +10,8 @@ import ServiceManagement
 let forcedVolume: Float = 0.80
 /// How long after the last note finishes before the user's volume is put back.
 let idleGap: Double = Double(ProcessInfo.processInfo.environment["TT_IDLE_GAP"] ?? "") ?? 0.5
+/// Jadoo shows up each time the full set of notes has been played this many times.
+let roundsPerVisit = 2
 /// How often we check the keyboard (seconds).
 let pollInterval: TimeInterval = 0.02
 
@@ -109,6 +111,10 @@ final class TypingDJ {
     private(set) var enabled = true
     private var lastKeyCount: UInt32?
     private var nextNote = 0
+    /// Full rounds of the notes played since Jadoo's last visit.
+    private var rounds = 0
+    /// Called as the last note of every `roundsPerVisit`-th round starts.
+    var onRoundsComplete: (() -> Void)?
     /// When the note that's playing finishes.
     private var noteEndsAt: TimeInterval = -.infinity
 
@@ -201,6 +207,14 @@ final class TypingDJ {
         node.scheduleBuffer(buf, at: nil, options: [])
         node.play()
         noteEndsAt = now + Double(buf.frameLength) / buf.format.sampleRate
+
+        if nextNote == 0 {
+            rounds += 1
+            if rounds == roundsPerVisit {
+                rounds = 0
+                onRoundsComplete?()
+            }
+        }
     }
 
     /// Runs every tick during a session, so turning it down or muting mid-typing doesn't stick.
@@ -234,6 +248,7 @@ final class TypingDJ {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var dj: TypingDJ!
+    private var peeker: Peeker!
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -247,6 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fail("Couldn't open \(url.lastPathComponent)", error.localizedDescription)
             return
         }
+        guard let jadoo = loadJadoo() else {
+            fail("jadoo.png not found", "Put jadoo.png in the Resources folder and rebuild.")
+            return
+        }
+        peeker = Peeker(image: jadoo)
+        dj.onRoundsComplete = { [weak self] in self?.peeker.peek() }
         dj.start()
         handleTerminationSignals()
 
@@ -322,6 +343,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildMenu()
     }
 }
+
+/// Holds a per-user lock for as long as the app runs, so a second copy can't
+/// bring a second Jadoo. The system releases it on exit, even after a crash.
+func isOnlyInstance() -> Bool {
+    let path = NSTemporaryDirectory() + "jadoo-keyboard.lock"
+    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { return true }
+    return flock(fd, LOCK_EX | LOCK_NB) == 0
+}
+
+guard isOnlyInstance() else { exit(0) }
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
