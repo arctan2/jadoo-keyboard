@@ -7,7 +7,7 @@ import ServiceManagement
 // MARK: - Settings
 
 /// Volume the system output is forced to while notes play (0.0–1.0).
-let forcedVolume: Float = 0.50
+let forcedVolume: Float = 0.80
 /// How long after the last note finishes before the user's volume is put back.
 let idleGap: Double = Double(ProcessInfo.processInfo.environment["TT_IDLE_GAP"] ?? "") ?? 0.5
 /// How often we check the keyboard (seconds).
@@ -31,7 +31,7 @@ func trackURL() -> URL? {
 
 /// Reads/writes the default output device's main volume and mute state.
 /// AVAudioPlayer volume is relative to the system volume, so to get a fixed
-/// 50% regardless of what the user set, we drive the system volume itself.
+/// level regardless of what the user set, we drive the system volume itself.
 enum SystemVolume {
     private static func outputDevice() -> AudioDeviceID? {
         var id = AudioDeviceID(0)
